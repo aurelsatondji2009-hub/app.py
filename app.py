@@ -1,13 +1,11 @@
 import streamlit as st
 import requests
 import base64
-import socket
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor
 import time
-from typing import List, Dict, Optional
+from typing import List, Dict
 
-# Configuration - Sources de serveurs
 SOURCES = [
     "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/vless.txt",
     "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/trojan.txt",
@@ -23,9 +21,8 @@ SOURCES = [
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-st.set_page_config(page_title="VLESS & Trojan WS Harvester", page_icon="🚀", layout="wide")
+st.set_page_config(page_title="Harvester", page_icon="🚀", layout="wide")
 
-# Custom CSS
 st.markdown("""
 <style>
     .main {background-color: #0e1117;}
@@ -36,17 +33,15 @@ st.markdown("""
         border-radius: 16px;
         padding: 16px;
         margin: 10px 0;
-        backdrop-filter: blur(10px);
     }
     .protocol-vless {color: #bb86fc;}
     .protocol-trojan {color: #03dac6;}
     h1, h2, h3 {color: #ffffff !important;}
-    .stButton>button {border-radius: 12px; background: linear-gradient(90deg, #7c4dff, #536dfe);}
 </style>
 """, unsafe_allow_html=True)
 
-st.title("🚀 VLESS & Trojan WebSocket Harvester")
-st.caption("Récupère les serveurs avec host ***.app** (style Google / Vercel / Netlify), les décode et les affiche.")
+st.title("🚀 VLESS & Trojan Harvester")
+st.caption("Trouve les serveurs WebSocket. Utilise la barre de recherche pour filtrer (ex: 'zain', 'run.app', etc.)")
 
 @st.cache_data(ttl=3600)
 def fetch_all_configs() -> List[str]:
@@ -78,12 +73,6 @@ def fetch_all_configs() -> List[str]:
             configs.append(line)
     return configs
 
-def is_app_host(host: str) -> bool:
-    if not host:
-        return False
-    host = host.lower()
-    return host.endswith(".app") or host.endswith(".appspot.com")
-
 def is_websocket(uri: str) -> bool:
     low = uri.lower()
     return "type=ws" in low or "network=ws" in low or "type%3dws" in low or "websocket" in low
@@ -93,9 +82,7 @@ def parse_uri(uri: str) -> Dict:
         parsed = urlparse(uri)
         protocol = parsed.scheme
         host = parsed.hostname or ""
-        if not is_app_host(host):
-            return {}
-        port = parsed.port or (443 if protocol == "trojan" else 443)
+        port = parsed.port or 443
         query = parse_qs(parsed.query)
         name = parsed.fragment or "Sans nom"
         return {
@@ -108,25 +95,31 @@ def parse_uri(uri: str) -> Dict:
     except Exception:
         return {}
 
-# UI
 st.subheader("Paramètres")
-max_servers = st.slider("Nombre max de serveurs à afficher", 10, 100, 30, step=10)
+max_servers = st.slider("Nombre max de serveurs à afficher", 10, 200, 100, step=10)
+search_query = st.text_input("🔍 Rechercher un serveur (ex: zain, run.app, google, etc.)", "")
 
 if st.button("🔄 Lancer la recherche", type="primary", use_container_width=True):
     with st.spinner("Récupération des configs depuis GitHub..."):
         raw_configs = fetch_all_configs()
     
-    st.success(f"{len(raw_configs)} configs WebSocket trouvées. Filtrage .app en cours...")
+    st.success(f"{len(raw_configs)} configs WebSocket trouvées. Filtrage en cours...")
     
-    # Filtrage et affichage progressif
     results_container = st.container()
-    online_servers = []
+    found_servers = []
     
-    for i, uri in enumerate(raw_configs[:max_servers]):
+    for i, uri in enumerate(raw_configs):
         p = parse_uri(uri)
         if p and p.get("host"):
-            online_servers.append(p)
-            # Affichage immédiat du serveur
+            # Filtre par recherche si l'utilisateur a tapé quelque chose
+            if search_query and search_query.lower() not in uri.lower():
+                continue
+                
+            found_servers.append(p)
+            if len(found_servers) >= max_servers:
+                break
+
+            # Affichage immédiat
             with results_container:
                 st.markdown(f"""
                 <div class="server-card">
@@ -137,37 +130,5 @@ if st.button("🔄 Lancer la recherche", type="primary", use_container_width=Tru
                 """, unsafe_allow_html=True)
                 st.code(p["uri"], language=None)
     
-    st.success(f"✅ {len(online_servers)} serveurs .app trouvés.")
-    st.session_state["online"] = online_servers
-
-if "online" in st.session_state:
-    online = st.session_state["online"]
-    vless = [s for s in online if s["protocol"] == "VLESS"]
-    trojan = [s for s in online if s["protocol"] == "TROJAN"]
-    
-    tab1, tab2 = st.tabs(["🟣 VLESS WebSocket", "🟢 Trojan WebSocket"])
-    
-    def render_servers(servers: List[Dict]):
-        if not servers:
-            st.info("Aucun serveur trouvé pour ce protocole.")
-            return
-        for s in servers:
-            with st.container():
-                st.markdown(f"""
-                <div class="server-card">
-                    <strong class="protocol-{s['protocol'].lower()}">{s['protocol']}</strong> 
-                    • 🌍 <b>{s['host']}</b>
-                    <br><small>Port: {s['port']} | {s['name']}</small>
-                </div>
-                """, unsafe_allow_html=True)
-                st.code(s["uri"], language=None)
-    
-    with tab1:
-        render_servers(vless)
-    with tab2:
-        render_servers(trojan)
-else:
-    st.info("Clique sur le bouton pour lancer la recherche des serveurs.")
-
-st.markdown("---")
-st.warning("⚠️ Les serveurs ne sont plus testés automatiquement (blocage réseau de Streamlit). Copie les liens et teste-les dans Hiddify.")
+    st.success(f"✅ {len(found_servers)} serveurs affichés.")
+    st.session_state["online"] = found_servers
