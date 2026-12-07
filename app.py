@@ -1,9 +1,10 @@
 import streamlit as st
 import requests
 import base64
+import socket
+import time
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor
-import time
 from typing import List, Dict
 
 SOURCES = [
@@ -21,7 +22,7 @@ SOURCES = [
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-st.set_page_config(page_title="Harvester", page_icon="🚀", layout="wide")
+st.set_page_config(page_title="Harvester Pro", page_icon="🚀", layout="wide")
 
 st.markdown("""
 <style>
@@ -36,12 +37,14 @@ st.markdown("""
     }
     .protocol-vless {color: #bb86fc;}
     .protocol-trojan {color: #03dac6;}
+    .ping-good {color: #00e676; font-weight: bold;}
+    .ping-bad {color: #ff5252; font-weight: bold;}
     h1, h2, h3 {color: #ffffff !important;}
 </style>
 """, unsafe_allow_html=True)
 
-st.title("🚀 VLESS & Trojan Harvester")
-st.caption("Trouve les serveurs WebSocket. Utilise la barre de recherche pour filtrer (ex: 'zain', 'run.app', etc.)")
+st.title("🚀 VLESS & Trojan Harvester Pro")
+st.caption("Trouve, teste le ping et trie les serveurs WebSocket les plus rapides.")
 
 @st.cache_data(ttl=3600)
 def fetch_all_configs() -> List[str]:
@@ -91,44 +94,76 @@ def parse_uri(uri: str) -> Dict:
             "host": host,
             "port": int(port),
             "name": name[:60],
+            "ping": 9999
         }
     except Exception:
         return {}
 
-st.subheader("Paramètres")
-max_servers = st.slider("Nombre max de serveurs à afficher", 10, 200, 100, step=10)
-search_query = st.text_input("🔍 Rechercher un serveur (ex: zain, run.app, google, etc.)", "")
+def get_ping(host: str, port: int) -> int:
+    try:
+        start = time.time()
+        socket.create_connection((host, port), timeout=2.0)
+        end = time.time()
+        return int((end - start) * 1000)
+    except:
+        return 9999
 
-if st.button("🔄 Lancer la recherche", type="primary", use_container_width=True):
+st.subheader("Paramètres")
+# Changement de la limite à 300
+max_servers = st.slider("Nombre de serveurs à tester (max 300)", 10, 300, 100, step=10)
+search_query = st.text_input("🔍 Rechercher (ex: zain, run.app, google, etc.)", "")
+
+if st.button("🔄 Lancer la recherche, le test et le tri", type="primary", use_container_width=True):
     with st.spinner("Récupération des configs depuis GitHub..."):
         raw_configs = fetch_all_configs()
     
     st.success(f"{len(raw_configs)} configs WebSocket trouvées. Filtrage en cours...")
     
-    results_container = st.container()
-    found_servers = []
-    
-    for i, uri in enumerate(raw_configs):
+    filtered_servers = []
+    for uri in raw_configs:
         p = parse_uri(uri)
         if p and p.get("host"):
-            # Filtre par recherche si l'utilisateur a tapé quelque chose
             if search_query and search_query.lower() not in uri.lower():
                 continue
-                
-            found_servers.append(p)
-            if len(found_servers) >= max_servers:
+            filtered_servers.append(p)
+            if len(filtered_servers) >= max_servers:
                 break
 
-            # Affichage immédiat
-            with results_container:
-                st.markdown(f"""
-                <div class="server-card">
-                    <strong class="protocol-{p['protocol'].lower()}">{p['protocol']}</strong> 
-                    • 🌍 <b>{p['host']}</b>
-                    <br><small>Port: {p['port']} | {p['name']}</small>
-                </div>
-                """, unsafe_allow_html=True)
-                st.code(p["uri"], language=None)
-    
-    st.success(f"✅ {len(found_servers)} serveurs affichés.")
-    st.session_state["online"] = found_servers
+    if not filtered_servers:
+        st.warning("Aucun serveur trouvé avec ces critères.")
+    else:
+        st.info(f"Test du ping sur {len(filtered_servers)} serveurs... (Cela peut prendre 1 à 2 minutes)")
+        
+        progress_bar = st.progress(0)
+        status_text = st.empty()
+        
+        # Test du ping
+        for i, s in enumerate(filtered_servers):
+            status_text.text(f"Test de {s['host']} ({i+1}/{len(filtered_servers)})...")
+            s["ping"] = get_ping(s["host"], s["port"])
+            progress_bar.progress((i + 1) / len(filtered_servers))
+            
+        progress_bar.empty()
+        status_text.empty()
+        
+        # Tri par ping
+        filtered_servers.sort(key=lambda x: x["ping"])
+        
+        st.success("✅ Test terminé ! Voici les serveurs triés du plus rapide au plus lent.")
+        
+        for s in filtered_servers:
+            ping_color = "ping-good" if s["ping"] < 9999 else "ping-bad"
+            ping_text = f"{s['ping']} ms" if s["ping"] < 9999 else "Hors ligne"
+            
+            st.markdown(f"""
+            <div class="server-card">
+                <strong class="protocol-{s['protocol'].lower()}">{s['protocol']}</strong> 
+                • 🌍 <b>{s['host']}</b> 
+                • <span class="{ping_color}">{ping_text}</span>
+                <br><small>Port: {s['port']} | {s['name']}</small>
+            </div>
+            """, unsafe_allow_html=True)
+            st.code(s["uri"], language=None)
+
+st.markdown("---")
+st.warning("⚠️ Attention : Les tests de ping depuis Streamlit peuvent être bloqués par leur réseau.")
