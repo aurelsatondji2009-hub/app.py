@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 from typing import List, Dict, Optional
 
-# Configuration
+# Configuration - J'ai ajouté de nouvelles sources fiables
 SOURCES = [
     "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/vless.txt",
     "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/trojan.txt",
@@ -17,13 +17,17 @@ SOURCES = [
     "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Splitted-By-Protocol/vless.txt",
     "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Splitted-By-Protocol/trojan.txt",
     "https://raw.githubusercontent.com/10Dream/sub-mod/main/sub/split/ws.txt",
+    # Nouvelles sources ajoutées
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/protocols/vless.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/protocols/trojan.txt",
+    "https://github.com/Au1rxx/free-vpn-subscriptions/raw/main/output/v2ray-base64.txt",
 ]
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 st.set_page_config(page_title="VLESS & Trojan WS Harvester", page_icon="🚀", layout="wide")
 
-# Custom CSS for a beautiful interface
+# Custom CSS
 st.markdown("""
 <style>
     .main {background-color: #0e1117;}
@@ -59,7 +63,6 @@ def fetch_all_configs() -> List[str]:
                 r = fut.result()
                 if r.status_code == 200:
                     text = r.text.strip()
-                    # Decode whole content if base64
                     try:
                         if not text.startswith(("vless://", "trojan://")) and len(text) > 100:
                             decoded = base64.b64decode(text).decode("utf-8", errors="ignore")
@@ -69,7 +72,6 @@ def fetch_all_configs() -> List[str]:
                     all_lines.extend(text.splitlines())
             except Exception:
                 continue
-    # Filter and unique
     configs = []
     seen = set()
     for line in all_lines:
@@ -82,7 +84,6 @@ def fetch_all_configs() -> List[str]:
     return configs
 
 def is_app_host(host: str) -> bool:
-    """Filtre les hosts de type quelquechose.app (comme les apps Google / Vercel / Netlify etc.)"""
     if not host:
         return False
     host = host.lower()
@@ -97,7 +98,6 @@ def parse_uri(uri: str) -> Dict:
         parsed = urlparse(uri)
         protocol = parsed.scheme
         host = parsed.hostname or ""
-        # Filtre .app uniquement
         if not is_app_host(host):
             return {}
         port = parsed.port or (443 if protocol == "trojan" else 443)
@@ -127,7 +127,6 @@ async def check_port(host: str, port: int, timeout: float = 2.5) -> bool:
 def resolve_and_geo(host: str) -> Optional[Dict]:
     try:
         ip = socket.gethostbyname(host)
-        # Use ip-api.com (free, no key)
         r = requests.get(f"http://ip-api.com/json/{ip}?fields=status,country,countryCode,city", timeout=5)
         if r.status_code == 200:
             data = r.json()
@@ -142,43 +141,64 @@ def resolve_and_geo(host: str) -> Optional[Dict]:
         pass
     return {"ip": host, "country": "Inconnu", "code": "??", "city": ""}
 
-def test_servers(configs: List[str], max_test: int = 80) -> List[Dict]:
-    parsed = []
-    for uri in configs[:max_test]:  # Limit for performance
-        p = parse_uri(uri)
-        if p and p.get("host"):
-            parsed.append(p)
-    
-    # Concurrent TCP tests
-    async def run_tests():
-        tasks = [check_port(p["host"], p["port"]) for p in parsed]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        return [r is True for r in results]
-    
-    online_flags = asyncio.run(run_tests())
-    
-    online_servers = []
-    for p, is_online in zip(parsed, online_flags):
-        if is_online:
-            geo = resolve_and_geo(p["host"])
-            p.update(geo)
-            online_servers.append(p)
-    return online_servers
-
 # UI
 col1, col2 = st.columns([3, 1])
 with col1:
     st.subheader("Paramètres")
 max_servers = st.slider("Nombre max de serveurs à tester", 20, 150, 60, step=10)
+
 if st.button("🔄 Lancer la recherche et le test", type="primary", use_container_width=True):
     with st.spinner("Récupération des configs depuis GitHub..."):
         raw_configs = fetch_all_configs()
+    
     st.success(f"{len(raw_configs)} configs WebSocket trouvées. Filtrage .app + test en cours...")
     
-    with st.spinner("Test de connexion et géolocalisation (cela peut prendre 30-60s)..."):
-        online = test_servers(raw_configs, max_servers)
+    # Création d'un espace vide pour l'affichage progressif
+    progress_placeholder = st.empty()
+    results_container = st.container()
     
-    st.session_state["online"] = online
+    online_servers = []
+    total_to_test = min(len(raw_configs), max_servers)
+    
+    # Barre de progression
+    progress_bar = st.progress(0)
+    status_text = st.empty()
+    
+    for i, uri in enumerate(raw_configs[:max_servers]):
+        # Mise à jour de la barre de progression
+        progress_bar.progress((i + 1) / total_to_test)
+        status_text.text(f"Test du serveur {i+1}/{total_to_test}...")
+        
+        p = parse_uri(uri)
+        if p and p.get("host"):
+            # Test de connexion asynchrone
+            try:
+                is_online = asyncio.run(check_port(p["host"], p["port"]))
+            except:
+                is_online = False
+            
+            if is_online:
+                geo = resolve_and_geo(p["host"])
+                p.update(geo)
+                online_servers.append(p)
+                
+                # Affichage immédiat du serveur trouvé
+                with results_container:
+                    st.markdown(f"""
+                    <div class="server-card online">
+                        <strong class="protocol-{p['protocol'].lower()}">{p['protocol']}</strong> 
+                        • 🌍 <b>{p['country']}</b> ({p['code']}) {p.get('city','')}
+                        <br><small>IP: {p.get('ip','')} | Port: {p['port']} | {p['name']}</small>
+                    </div>
+                    """, unsafe_allow_html=True)
+                    st.code(p["uri"], language=None)
+    
+    progress_bar.empty()
+    status_text.empty()
+    st.success(f"✅ Test terminé ! {len(online_servers)} serveurs en ligne trouvés.")
+    
+    # Stockage dans la session pour persistance
+    st.session_state["online"] = online_servers
     st.session_state["last_update"] = time.strftime("%H:%M:%S")
 
 if "online" in st.session_state:
@@ -196,12 +216,11 @@ if "online" in st.session_state:
             st.info("Aucun serveur en ligne trouvé pour ce protocole.")
             return
         for s in servers:
-            flag = "🌍"
             with st.container():
                 st.markdown(f"""
                 <div class="server-card online">
                     <strong class="protocol-{s['protocol'].lower()}">{s['protocol']}</strong> 
-                    • {flag} <b>{s['country']}</b> ({s['code']}) {s.get('city','')}
+                    • 🌍 <b>{s['country']}</b> ({s['code']}) {s.get('city','')}
                     <br><small>IP: {s.get('ip','')} | Port: {s['port']} | {s['name']}</small>
                 </div>
                 """, unsafe_allow_html=True)
